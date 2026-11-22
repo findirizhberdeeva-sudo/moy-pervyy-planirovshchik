@@ -78,7 +78,10 @@
       }
       if(!State.client) State.client=window.supabase.createClient(Config.supabaseUrl,Config.publishableKey,{
         auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:false,storage,storageKey:authKey()},
-        global:{fetch:(url,options={})=>fetch(url,{...options,signal:options.signal || AbortSignal.timeout(15000)})}
+        global:{fetch:(url,options={})=>{
+          const isFileRequest=String(url).startsWith(Config.supabaseUrl+'/storage/v1/object/');
+          return fetch(url,{...options,signal:options.signal || AbortSignal.timeout(isFileRequest?300000:15000),...(isFileRequest?{cache:'no-store'}:{})});
+        }}
       });
       return State.client;
     },
@@ -139,12 +142,13 @@
   const submit = (text,busyText) => `<button class="button button-primary button-full" type="submit" ${State.busy || !configValid()?'disabled':''}>${State.busy?busyText:text}</button>`;
   const Views = {
     render() {
+      Owner.checkAccess();
       captureNativeDrafts();
       root.setAttribute('aria-busy',String(State.busy));
       root.innerHTML=State.context && !State.flow?Views.workspace():Views.auth();
       bindNativeDrafts();
       const heading=root.querySelector('main h1,main h2');
-      document.title=State.context && State.view==='profile'?'Профиль — Ритм':'Ритм — командный планировщик';
+      document.title=State.view==='owner'?'Поручения и договорённости — Ритм':State.context && State.view==='profile'?'Профиль — Ритм':'Ритм — командный планировщик';
       if(State.connectionLost || !navigator.onLine) Views.network();
       Planner.afterRender();
       Daily.afterRender();
@@ -174,7 +178,8 @@
     workspace() {
       const c=State.context,m=c.member;
       const initials=m.display_name.split(/\s+/).slice(0,2).map(v=>v[0]).join('').toUpperCase();
-      const header=`<header class="app-header">${brand()}<nav class="workspace-nav" aria-label="Разделы"><button class="button-link ${State.view==='home'?'active':''}" data-action="home-view" ${State.busy?'disabled':''}>План</button><button class="button-link ${State.view==='reports'?'active':''}" data-action="report-open" ${State.busy?'disabled':''}>Итоги</button>${m.role==='manager'?`<button class="button-link ${State.view==='team'?'active':''}" data-action="team-view" ${State.busy?'disabled':''}>Команда</button>`:''}</nav><div class="header-actions"><span class="team-pill">${escape(c.team.name)}</span><button class="notification-bell" data-action="work-notifications" aria-label="Уведомления: ${Notifications.unread}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4" stroke-linecap="round" stroke-linejoin="round"/></svg>${Notifications.unread?`<b>${Notifications.unread}</b>`:''}</button><button class="profile-button" data-action="profile-view" ${State.busy?'disabled':''} aria-label="Открыть профиль"><span class="avatar" aria-hidden="true">${escape(initials)}</span><span class="profile-label">${escape(m.display_name)}</span></button><button class="button-link" data-action="logout" ${State.busy?'disabled':''}>Выйти</button></div></header>`;
+      const ownerTab=c.can_access_owner_journal===true?`<button class="button-link ${State.view==='owner'?'active':''}" data-action="owner-open" ${State.view==='owner'?'aria-current="page"':''} ${State.busy?'disabled':''}>Поручения и договорённости</button>`:'';
+      const header=`<header class="app-header">${brand()}<nav class="workspace-nav" aria-label="Разделы"><button class="button-link ${State.view==='home'?'active':''}" data-action="home-view" ${State.busy?'disabled':''}>План</button><button class="button-link ${State.view==='reports'?'active':''}" data-action="report-open" ${State.busy?'disabled':''}>Итоги</button>${m.role==='manager'?`<button class="button-link ${State.view==='team'?'active':''}" data-action="team-view" ${State.busy?'disabled':''}>Команда</button>`:''}${ownerTab}</nav><div class="header-actions"><span class="team-pill">${escape(c.team.name)}</span><button class="notification-bell" data-action="work-notifications" aria-label="Уведомления: ${Notifications.unread}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4" stroke-linecap="round" stroke-linejoin="round"/></svg>${Notifications.unread?`<b>${Notifications.unread}</b>`:''}</button><button class="profile-button" data-action="profile-view" ${State.busy?'disabled':''} aria-label="Открыть профиль"><span class="avatar" aria-hidden="true">${escape(initials)}</span><span class="profile-label">${escape(m.display_name)}</span></button><button class="button-link" data-action="logout" ${State.busy?'disabled':''}>Выйти</button></div></header>`;
       const storageNotice=State.storagePersistent?'':`<div class="notice notice-warning" role="status">Браузер не сохраняет вход. После закрытия страницы потребуется войти снова.</div>`;
       let body;
       if(State.view==='profile') {
@@ -182,6 +187,7 @@
         body=`<button class="button-link back-link" data-action="home-view">← В пространство</button><h1>Ваш профиль</h1><p class="workspace-lead">Личные данные и доступ к аккаунту.</p>${storageNotice}${notice()}${conflict}<div class="profile-grid"><section class="panel" aria-labelledby="personal-title"><h2 id="personal-title">Личные данные</h2><p class="lead">Имя будет видно коллегам в задачах и комментариях.</p><form class="form" data-form="profile" novalidate>${field('display_name','Отображаемое имя',{value:State.drafts.display_name ?? m.display_name,maxlength:80,autocomplete:'name'})}${field('account_email','Электронная почта',{value:c.user.email,readonly:true,hint:Config.emailDeliveryEnabled?'Почта используется для входа и восстановления доступа.':'Email используется только как логин.'})}<p class="field-hint">Роль: ${m.role==='manager'?'Руководитель':'Сотрудник'}</p><div class="form-actions"><button class="button button-primary" type="submit" ${State.busy?'disabled':''}>${State.busy?'Сохраняем…':'Сохранить имя'}</button><button class="button button-secondary" type="button" data-action="home-view" ${State.busy?'disabled':''}>Закрыть</button></div></form></section><section class="panel" aria-labelledby="password-title"><h2 id="password-title">Сменить пароль</h2><p class="lead">Используйте пароль, который не применяете в других сервисах.</p><form class="form" data-form="profile-password" novalidate>${field('profile_password','Новый пароль',{type:'password',value:State.drafts.profile_password,autocomplete:'new-password',hint:'Не менее 12 символов.'})}${field('profile_confirm','Повторите пароль',{type:'password',value:State.drafts.profile_confirm,autocomplete:'new-password'})}<button class="button button-secondary" type="submit" ${State.busy?'disabled':''}>Сохранить пароль</button></form></section></div>`;
       } else if(State.view==='reports')body=`${storageNotice}${notice()}${Reports.render()}`;
       else if(State.view==='team')body=`${storageNotice}${notice()}${Team.render()}`;
+      else if(State.view==='owner')body=Owner.render();
       else body=`${storageNotice}${notice()}${Sync.live?'':'<p class="sync-note" role="status">Изменения проверяются каждую минуту.</p>'}${Planner.render()}`;
       return `${header}<main class="workspace ${State.view==='reports'?'reports-workspace':''} ${['profile','team'].includes(State.view)?'':'planner-workspace'}" id="main">${Daily.renderBanner()}${body}<p class="screen-footer">Ритм · Командное пространство</p></main>${Planner.renderModal()}${Reports.renderModal()}<dialog id="discard-dialog" aria-labelledby="discard-title"><h2 id="discard-title">Изменения ещё не сохранены</h2><p>Закрыть форму без сохранения?</p><div class="form-actions"><button class="button button-primary" data-action="stay">Остаться</button><button class="button button-secondary" data-action="confirm-discard">Закрыть без сохранения</button></div></dialog>`;
     }
@@ -229,14 +235,20 @@
     if(!el?.isConnected)return;const binding=NativeDrafts.get(el);if(!binding||el.value===binding.value)return;
     if(binding.form&&binding.form===P.form)P.form[binding.field]=el.value;
     else if(binding.comment&&binding.revision===Comments.draftRevision&&binding.task===P.modal?.task?.id)Comments.draft=el.value;
+    else if(binding.owner&&Owner.active(binding.owner)&&binding.record===binding.owner.recordId){
+      if(binding.editor&&binding.editor===binding.owner.form)binding.editor.values[binding.field]=el.value;
+      else if(binding.field==='comment')binding.owner.comment=el.value;
+    }
     binding.value=el.value;
   }
   function captureNativeDrafts(){
-    root.querySelectorAll('textarea[data-task-field],input[type="text"][data-task-field],#comment-draft').forEach(el=>captureNativeDraft(el));
+    root.querySelectorAll('textarea[data-task-field],input[type="text"][data-task-field],#comment-draft,[data-owner-field],#owner-comment').forEach(el=>captureNativeDraft(el));
   }
   function bindNativeDrafts(){
     if(P.form)root.querySelectorAll('textarea[data-task-field],input[type="text"][data-task-field]').forEach(el=>NativeDrafts.set(el,{form:P.form,field:el.dataset.taskField,value:el.value}));
     const comment=document.getElementById('comment-draft');if(comment)NativeDrafts.set(comment,{comment:true,revision:Comments.draftRevision,task:P.modal?.task?.id,value:comment.value});
+    const owner=Owner.page;
+    if(owner)root.querySelectorAll('[data-owner-field],#owner-comment').forEach(el=>NativeDrafts.set(el,{owner,record:owner.recordId,editor:owner.form,field:el.dataset.ownerField||'comment',value:el.value}));
   }
   // Keep the pressed node alive through pointerup/click. Access revocation still
   // renders immediately through Views.render; only ordinary planner redraws wait.
@@ -622,6 +634,7 @@
       const generation=State.generation;Sync.pending=false;
       const run=async()=>{try{
         const access=await Api.access();if(generation!==State.generation||!State.context)return;State.context=access;
+        if(Owner.page&&!Owner.active(Owner.page))Views.render();
         const current=await Api.rpc('sync_workspace',{p_team_id:access.team.id});if(generation!==State.generation||!State.context)return;
         const oldToday=P.data?.today,selectedDate=oldToday!==current.today&&P.date===oldToday&&!P.targetDate?current.today:undefined;Sync.version=Math.max(Sync.version,current.state_version);Reports.changed(current.state_version);
         await Planner.load({render:false,selectedDate});if(generation!==State.generation||!State.context)return;await Notifications.load(false,false);
@@ -738,8 +751,332 @@
     }
   };
 
+  const ownerKinds={task:'Задача',agreement:'Договорённость'};
+  const ownerStatuses={
+    task:{planned:'В плане',in_progress:'В работе',waiting:'Жду ответа',done:'Выполнена',canceled:'Отменена'},
+    agreement:{active:'Действует',closed:'Закрыта',canceled:'Отменена'}
+  };
+  const ownerFields={kind:'Тип',title:'Название',record_date:'Дата записи',details:'Подробности',deadline:'Срок выполнения',next_step:'Следующий шаг',next_contact_date:'Дата следующего контакта',status:'Статус',linked_ids:'Связанные записи'};
+  const ownerFocus={overdue:'Просрочено',due_today:'Срок сегодня',contact_due:'Пора связаться'};
+  const ownerExtensions=['pdf','doc','docx','xls','xlsx','ppt','pptx','png','jpg','jpeg','webp'];
+  const ownerDate=value=>value?Calendar.format(value,{day:'numeric',month:'short',year:'numeric'}):'—';
+  const ownerStatus=(kind,status)=>ownerStatuses[kind]?.[status]||status;
+  const ownerSelect=(values,selected)=>Object.entries(values).map(([key,label])=>`<option value="${escape(key)}" ${selected===key?'selected':''}>${escape(label)}</option>`).join('');
+  const ownerLinkName=kind=>kind==='task'?'Связанные договорённости':'Связанные задачи';
+  const ownerSize=bytes=>bytes<1024*1024?`${Math.ceil(bytes/1024)} КБ`:`${(bytes/1024/1024).toLocaleString('ru-RU',{maximumFractionDigits:1})} МБ`;
+  const ownerButton=(action,label,attributes='',primary=false)=>`<button type="button" class="button ${primary?'button-primary':'button-secondary'}" data-action="owner-${action}" ${attributes} ${State.busy?'disabled':''}>${escape(label)}</button>`;
+  function ownerField(key,label,value,type,extra=''){
+    const attributes=`id="owner-${key}" aria-labelledby="owner-${key}-label" data-owner-field="${key}" ${State.busy?'disabled':''} ${extra}`;
+    const input=type==='textarea'?`<textarea ${attributes}>${escape(value)}</textarea>`:`<input type="${type}" ${attributes} value="${escape(value)}">`;
+    return `<label class="field" for="owner-${key}"><span id="owner-${key}-label">${escape(label)}</span>${input}</label>`;
+  }
+  function ownerHistoryValue(key,value,detail){
+    if(value===null||value===undefined||value==='')return '—';
+    if(key==='status')return ownerStatus(detail.record.kind,value);
+    if(key==='kind')return ownerKinds[value]||value;
+    if(['record_date','deadline','next_contact_date'].includes(key))return ownerDate(value);
+    if(Array.isArray(value))return value.map(item=>typeof item==='object'?(item.title||'Запись'):item).join(', ')||'—';
+    if(typeof value==='object')return value.title||value.name||'Запись';
+    return String(value);
+  }
+  const Owner={
+    page:null,
+    allowed(){return State.context?.can_access_owner_journal===true&&!State.flow;},
+    active(page){return page===Owner.page&&State.view==='owner'&&Owner.allowed()&&page?.user===State.context?.user.id&&page?.team===State.context?.team.id;},
+    dispose(page){
+      clearTimeout(page.searchTimer);clearTimeout(page.candidateTimer);
+      for(const url of page.downloads)URL.revokeObjectURL(url);
+      page.downloads.clear();
+      Object.assign(page,{rows:[],counts:null,detail:null,recordId:null,form:null,files:[],comment:'',pendingComment:null,error:'',info:'',fileError:''});
+      page.filters.query='';
+    },
+    checkAccess(){
+      const page=Owner.page;
+      if(page&&!Owner.active(page)){
+        Owner.dispose(page);
+        if(page.locked)State.busy=false;
+        Owner.page=null;
+      }
+      if(State.view==='owner'&&!Owner.page)State.view=State.context?'home':'login';
+    },
+    open(){
+      if(!Owner.allowed())return;
+      const previous=Owner.page;
+      if(previous)Owner.dispose(previous);
+      Owner.page={team:State.context.team.id,user:State.context.user.id,pane:'list',filters:{query:'',kind:'all',status:'all',focus:'all'},rows:[],counts:null,
+        today:null,more:false,listRequest:0,detailRequest:0,loading:false,locked:false,downloads:new Set(),detail:null,recordId:null,form:null,files:[],comment:'',error:'',info:'',fileError:''};
+      State.view='owner';State.message=null;P.modal=null;P.form=null;R.modal=null;
+      Owner.list();
+    },
+    dirty(){
+      const page=Owner.page;
+      return !!(page&&Owner.active(page)&&(page.comment.trim()||page.files.length||(page.form&&page.form.original!==Owner.fingerprint(page.form))));
+    },
+    fingerprint(form){return JSON.stringify([form.values,form.links.map(link=>link.id).sort()]);},
+    resetPane(page,pane){
+      clearTimeout(page.searchTimer);clearTimeout(page.candidateTimer);
+      page.listRequest++;page.detailRequest++;
+      Object.assign(page,{pane,loading:false,form:null,detail:null,recordId:null,files:[],comment:'',pendingComment:null,error:'',info:'',fileError:''});
+    },
+    error(page,error){
+      if(!Owner.active(page))return;
+      if(['ACCESS_DENIED','UNAUTHENTICATED'].includes(error?.code)){
+        if(error.code==='ACCESS_DENIED')State.context={...State.context,can_access_owner_journal:false};
+        State.view='home';Owner.checkAccess();Views.render();
+        if(error.code==='UNAUTHENTICATED')void loadAccess({preserve:true});
+        return;
+      }
+      page.error=normalizeError(error).message;
+    },
+    async list(append=false){
+      const page=Owner.page;if(!Owner.active(page)||page.pane!=='list')return;
+      const request=++page.listRequest,filters={...page.filters};
+      page.loading=true;page.error='';if(!append){page.rows=[];page.more=false;}
+      plannerRender();
+      try{
+        const result=await Api.rpc('list_owner_records',{p_team_id:page.team,p_query:filters.query.trim(),p_kind:filters.kind,p_status:filters.status,p_focus:filters.focus,p_offset:append?page.rows.length:0});
+        if(!Owner.active(page)||request!==page.listRequest)return;
+        page.today=result.today;page.counts=result.counts;page.rows=append?page.rows.concat(result.records):result.records;page.more=result.has_more;
+      }catch(error){if(request===page.listRequest)Owner.error(page,error);}
+      finally{if(Owner.active(page)&&request===page.listRequest){page.loading=false;plannerRender();}}
+    },
+    async loadDetail(page){
+      const recordId=page.recordId,request=++page.detailRequest;
+      page.loading=true;page.error='';plannerRender();
+      try{
+        const detail=await Api.rpc('get_owner_record',{p_team_id:page.team,p_record_id:recordId});
+        if(Owner.active(page)&&request===page.detailRequest)page.detail=detail;
+      }catch(error){if(request===page.detailRequest)Owner.error(page,error);}
+      finally{if(Owner.active(page)&&request===page.detailRequest){page.loading=false;plannerRender();}}
+    },
+    show(id){
+      const page=Owner.page;Owner.resetPane(page,'detail');page.recordId=id;
+      return Owner.loadDetail(page);
+    },
+    edit(kind,detail=null){
+      const page=Owner.page,record=detail?.record;
+      Owner.resetPane(page,'form');page.recordId=record?.id||null;page.detail=detail;
+      const values={kind,title:record?.title||'',record_date:record?.record_date||page.today||P.data?.today||new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'}).format(Work.now()),details:record?.details||'',deadline:record?.deadline||'',next_step:record?.next_step||'',next_contact_date:record?.next_contact_date||'',status:record?.status||Object.keys(ownerStatuses[kind])[0]};
+      const form={values,links:detail?.links.slice()||[],version:record?.version||null,candidates:[],candidateQuery:'',candidateRequest:0,candidateMore:false};
+      form.original=Owner.fingerprint(form);page.form=form;
+      plannerRender(false);document.getElementById('owner-title')?.focus();
+      Owner.candidates();
+    },
+    async candidates(append=false){
+      const page=Owner.page,form=page?.form;if(!Owner.active(page)||!form)return;
+      const request=++form.candidateRequest;
+      form.searching=true;form.searchError='';if(!append){form.candidates=[];form.candidateMore=false;}
+      try{
+        const result=await Api.rpc('list_owner_records',{p_team_id:page.team,p_query:form.candidateQuery.trim(),p_kind:form.values.kind==='task'?'agreement':'task',p_status:'all',p_focus:'all',p_offset:append?form.candidates.length:0});
+        if(Owner.active(page)&&form===page.form&&request===form.candidateRequest){form.candidates=append?form.candidates.concat(result.records):result.records;form.candidateMore=result.has_more;}
+      }catch(error){if(Owner.active(page)&&form===page.form&&request===form.candidateRequest){if(['ACCESS_DENIED','UNAUTHENTICATED'].includes(error.code))Owner.error(page,error);else form.searchError=normalizeError(error).message;}}
+      finally{if(Owner.active(page)&&form===page.form&&request===form.candidateRequest){form.searching=false;plannerRender();}}
+    },
+    render(){
+      const page=Owner.page;if(!Owner.active(page))return '';
+      const alert=page.error?`<p class="notice notice-error" role="alert">${escape(page.error)}</p>`:'';
+      const info=page.info?`<p class="notice notice-success" role="status">${escape(page.info)}</p>`:'';
+      return `<div class="owner-journal">${page.pane==='list'?'':ownerButton('back','К списку')}${alert}${info}${page.pane==='list'?Owner.renderList(page):page.pane==='form'?Owner.renderForm(page):Owner.renderDetail(page)}</div>`;
+    },
+    renderList(page){
+      const filters=page.filters,statuses=ownerStatuses[filters.kind]||{...ownerStatuses.task,...ownerStatuses.agreement};
+      const summary=Object.entries(ownerFocus).map(([key,label])=>`<button type="button" class="owner-metric" data-action="owner-focus" data-focus="${key}" aria-pressed="${filters.focus===key}"><span>${label}</span><strong>${page.counts?Number(page.counts[key]):'—'}</strong></button>`).join('');
+      const rows=page.rows.map(record=>{
+        const open=!['done','closed','canceled'].includes(record.status);
+        const due=open&&record.deadline&&(record.deadline<page.today?'Просрочено':record.deadline===page.today?'Срок сегодня':'');
+        return `<li class="owner-row"><div><p class="owner-kind">${ownerKinds[record.kind]}</p><button type="button" class="owner-title" data-action="owner-detail" data-id="${escape(record.id)}">${escape(record.title)}</button>${record.next_step?`<p class="owner-step">${escape(record.next_step)}</p>`:''}</div><span class="status-pill">${escape(ownerStatus(record.kind,record.status))}</span><div class="owner-dates"><span>${record.deadline?'Срок · '+ownerDate(record.deadline):'Без срока'}</span>${due?`<strong class="owner-due">${due}</strong>`:''}${open&&record.next_contact_date&&record.next_contact_date<=page.today?'<strong class="owner-contact">Пора связаться</strong>':''}</div></li>`;
+      }).join('');
+      return `<div class="owner-heading"><div><h1>Поручения и договорённости</h1><p class="workspace-lead">Личный журнал работы с собственником</p></div><div class="form-actions">${ownerButton('new','Добавить задачу','data-kind="task"',true)}${ownerButton('new','Записать договорённость','data-kind="agreement"')}</div></div>
+        <div class="owner-metrics" aria-label="По срокам">${summary}</div>
+        <section class="panel owner-panel" aria-label="Записи журнала"><div class="owner-filters"><label class="field" for="owner-query"><span>Поиск по журналу</span><input type="search" id="owner-query" maxlength="200" placeholder="Найти запись" value="${escape(filters.query)}"></label>
+        <label class="field" for="owner-kind"><span id="owner-kind-label">Тип записи</span><select id="owner-kind" aria-labelledby="owner-kind-label" data-owner-filter="kind">${ownerSelect({all:'Все типы',...ownerKinds},filters.kind)}</select></label>
+        <label class="field" for="owner-status-filter"><span id="owner-status-filter-label">Статус</span><select id="owner-status-filter" aria-labelledby="owner-status-filter-label" data-owner-filter="status">${ownerSelect({all:'Все статусы',...statuses},filters.status)}</select></label></div>
+        ${filters.focus!=='all'?`<div class="form-actions"><span class="status-pill">${ownerFocus[filters.focus]}</span>${ownerButton('focus','Сбросить отбор по сроку','data-focus="all"')}</div>`:''}
+        ${rows?`<ul class="owner-rows">${rows}</ul>`:''}${page.loading?'<p role="status">Загружаем записи…</p>':!rows&&!page.error?`<p class="owner-empty">${filters.query||filters.kind!=='all'||filters.focus!=='all'||filters.status!=='all'?'По выбранным условиям записей нет.':'В журнале пока нет записей. Добавьте первую задачу или договорённость.'}</p>`:''}
+        ${page.more&&!page.loading?ownerButton('more','Показать ещё'):''}${page.error?ownerButton('reload','Повторить загрузку'):''}</section>`;
+    },
+    renderForm(page){
+      const form=page.form,v=form.values,kind=v.kind;
+      const candidates=form.candidates.filter(record=>!form.links.some(link=>link.id===record.id));
+      return `<h1>${page.recordId?'Изменить запись':kind==='task'?'Новая задача':'Новая договорённость'}</h1>
+        <form data-form="owner-record" class="owner-editor panel">${form.latest?Owner.renderConflict(page):''}<fieldset ${State.busy?'disabled':''}><div class="owner-fields">
+        ${ownerField('title','Название',v.title,'text','required maxlength="200"')}
+        ${ownerField('details','Подробности',v.details,'textarea','maxlength="5000"')}
+        <div class="owner-grid">${ownerField('record_date',kind==='task'?'Дата постановки':'Дата договорённости',v.record_date,'date','required min="2000-01-01" max="2100-12-31"')}
+        ${ownerField('deadline','Срок выполнения',v.deadline,'date','min="2000-01-01" max="2100-12-31"')}
+        <label class="field" for="owner-status"><span id="owner-status-label">Статус</span><select id="owner-status" aria-labelledby="owner-status-label" data-owner-field="status">${ownerSelect(ownerStatuses[kind],v.status)}</select></label></div>
+        ${ownerField('next_step','Следующий шаг',v.next_step,'textarea','maxlength="1000"')}${ownerField('next_contact_date','Дата следующего контакта',v.next_contact_date,'date','min="2000-01-01" max="2100-12-31"')}</div>
+        <section class="owner-section"><h2>${ownerLinkName(kind)}</h2><ul class="owner-related">${form.links.map(link=>`<li><span>${escape(link.title)}</span>${ownerButton('unlink','Убрать связь',`data-id="${escape(link.id)}" aria-label="Убрать связь с ${escape(link.title)}"`)}</li>`).join('')}</ul>
+        <label class="field" for="owner-link-query"><span>${kind==='task'?'Поиск договорённости':'Поиск задачи'}</span><input id="owner-link-query" type="search" maxlength="200" value="${escape(form.candidateQuery)}"></label>
+        ${form.searchError?`<p class="field-error" role="alert">${escape(form.searchError)}</p>${ownerButton('link-reload','Повторить поиск')}`:''}
+        <ul class="owner-candidates">${candidates.map(record=>`<li>${ownerButton('link',record.title,`data-id="${escape(record.id)}" aria-label="Связать с ${escape(record.title)}"`)}</li>`).join('')}</ul>
+        ${form.searching?'<p class="field-hint" role="status">Ищем записи…</p>':!candidates.length&&!form.searchError?'<p class="field-hint">Доступных записей для связи нет.</p>':''}${form.candidateMore?ownerButton('link-more','Показать ещё для связи'):''}</section>
+        ${Owner.renderFiles(page,true)}</fieldset><div class="form-actions"><button class="button button-primary" type="submit" ${State.busy||form.latest?'disabled':''}>Сохранить</button>${ownerButton('cancel','Отмена')}</div></form>`;
+    },
+    renderConflict(page){
+      const latest=page.form.latest,base=page.detail;
+      const changed=Object.keys(page.form.values).filter(key=>(latest.record[key]??'')!==(base.record[key]??'')).map(key=>`<li><strong>${escape(ownerFields[key])}</strong> · ${escape(ownerHistoryValue(key,latest.record[key],latest))}</li>`);
+      if(JSON.stringify(base.links)!==JSON.stringify(latest.links))changed.push(`<li><strong>Связанные записи</strong> · ${latest.links.map(link=>escape(link.title)).join(', ')||'—'}</li>`);
+      return `<div class="notice notice-warning" role="alert"><strong>Запись изменилась в другой вкладке.</strong>Сохранённые изменения:<ul>${changed.join('')||'<li>Обновлена версия записи.</li>'}</ul><p>Объединение оставит ваши правки в изменённых вами полях. Результат можно проверить перед сохранением.</p>${ownerButton('merge','Объединить с моими правками')}${ownerButton('current','Открыть сохранённую версию')}</div>`;
+    },
+    merge(page){
+      const form=page.form,latest=form.latest,base=page.detail;
+      for(const key of Object.keys(form.values))if(form.values[key]===(base.record[key]??''))form.values[key]=latest.record[key]??'';
+      const selected=new Set(form.links.map(link=>link.id)),before=new Set(base.links.map(link=>link.id));
+      const added=form.links.filter(link=>!before.has(link.id)&&!latest.links.some(other=>other.id===link.id));
+      form.links=latest.links.filter(link=>!before.has(link.id)||selected.has(link.id)).concat(added);
+      form.version=latest.record.version;
+      form.original=Owner.fingerprint({values:Object.fromEntries(Object.keys(form.values).map(key=>[key,latest.record[key]??''])),links:latest.links});
+      form.latest=null;form.pending=null;page.detail=latest;page.error='';page.info='Изменения объединены. Проверьте запись и нажмите «Сохранить».';
+    },
+    renderDetail(page){
+      const detail=page.detail;
+      if(!detail)return page.loading?'<p role="status">Открываем запись…</p>':ownerButton('reload','Повторить загрузку');
+      const r=detail.record;
+      const facts=[['Статус',ownerStatus(r.kind,r.status)],[r.kind==='task'?'Дата постановки':'Дата договорённости',ownerDate(r.record_date)],['Срок выполнения',ownerDate(r.deadline)],['Дата следующего контакта',ownerDate(r.next_contact_date)]];
+      const history=detail.history.map(entry=>{
+        const changes=Object.entries(entry.changes||{}).map(([key,change])=>`<li><strong>${escape(ownerFields[key]||key)}</strong><div><span class="sr-only">Было </span>${escape(ownerHistoryValue(key,change.old,detail))} → <span class="sr-only">Стало </span>${escape(ownerHistoryValue(key,change.new,detail))}</div></li>`).join('');
+        return `<li><time datetime="${escape(entry.created_at)}">${Work.dateTime(entry.created_at)}</time><ul class="owner-changes">${changes}</ul></li>`;
+      }).join('');
+      return `<div class="owner-heading"><div><p class="owner-kind">${ownerKinds[r.kind]}</p><h1>${escape(r.title)}</h1></div>${ownerButton('edit','Изменить')}</div>
+        <div class="owner-detail-grid"><section class="panel"><dl class="owner-facts">${facts.map(([label,value])=>`<div><dt>${label}</dt><dd>${escape(value)}</dd></div>`).join('')}</dl>
+        ${r.details?`<h2>Подробности</h2><p class="owner-prose">${escape(r.details)}</p>`:''}${r.next_step?`<h2>Следующий шаг</h2><p class="owner-prose">${escape(r.next_step)}</p>`:''}
+        <section class="owner-section"><h2>${ownerLinkName(r.kind)}</h2>${detail.links.length?`<ul class="owner-related">${detail.links.map(link=>`<li>${ownerButton('detail',link.title,`data-id="${escape(link.id)}"`)}</li>`).join('')}</ul>`:'<p class="field-hint">Связей пока нет.</p>'}</section>${Owner.renderFiles(page,false)}</section>
+        <section class="panel"><h2>Комментарии</h2>${detail.comments.map(c=>`<article class="comment-entry"><time datetime="${escape(c.created_at)}">${Work.dateTime(c.created_at)}</time><p class="comment-body">${escape(c.body)}</p></article>`).join('')||'<p class="field-hint">Комментариев пока нет.</p>'}
+        <form class="comment-composer" data-form="owner-comment"><label for="owner-comment">Новый комментарий</label><textarea id="owner-comment" maxlength="3000" required ${State.busy?'disabled':''}>${escape(page.comment)}</textarea><div><button class="button button-secondary" type="submit" ${State.busy?'disabled':''}>Добавить комментарий</button></div></form>
+        <section class="owner-section"><h2>История изменений</h2>${history?`<ol class="owner-history">${history}</ol>`:'<p class="field-hint">Изменений пока нет.</p>'}</section></section></div>${page.error?ownerButton('reload','Обновить карточку'):''}`;
+    },
+    renderFiles(page,editor){
+      const saved=page.detail?.attachments||[];
+      return `<section class="owner-section"><h2>Файлы</h2>${saved.length?`<ul class="owner-file-list">${saved.map(file=>`<li><span>${escape(file.name)} <small>${ownerSize(file.size)}</small></span>${ownerButton('download','Скачать',`data-id="${escape(file.id)}" aria-label="Скачать ${escape(file.name)}"`)}</li>`).join('')}</ul>`:''}
+        <label class="field owner-file-field" for="owner-files"><span>Прикрепить файлы</span><input type="file" id="owner-files" multiple accept="${ownerExtensions.map(ext=>'.'+ext).join(',')}" ${State.busy?'disabled':''} aria-describedby="owner-file-hint"></label>
+        <p id="owner-file-hint" class="field-hint">${editor?'Файлы загрузятся после сохранения записи. ':''}PDF, документы Word, Excel, PowerPoint и изображения JPG, PNG, WebP. До 20 МБ каждый.</p>
+        ${page.fileError?`<p class="field-error" role="alert">${escape(page.fileError)}</p>`:''}
+        <ul class="owner-file-list">${page.files.map(item=>`<li><div><span>${escape(item.file.name)} <small>${ownerSize(item.file.size)}</small></span><p class="${item.error?'field-error':'field-hint'}" role="status">${escape(item.error||item.status||'Ожидает загрузки')}</p></div>${ownerButton('remove-file','Убрать',`data-id="${item.id}"`)}</li>`).join('')}</ul>
+        ${!editor&&page.files.length?ownerButton('upload',page.files.some(item=>item.error)?'Повторить загрузку файлов':'Загрузить файлы'):''}</section>`;
+    },
+    input(el){
+      const page=Owner.page;if(!Owner.active(page))return false;
+      if(el.dataset.ownerField&&page.form){page.form.values[el.dataset.ownerField]=el.value;return true;}
+      if(el.id==='owner-comment'){page.comment=el.value;return true;}
+      if(el.id==='owner-query'){
+        page.filters.query=el.value;page.listRequest++;clearTimeout(page.searchTimer);page.searchTimer=setTimeout(()=>Owner.list(),240);return true;
+      }
+      if(el.id==='owner-link-query'&&page.form){
+        page.form.candidateQuery=el.value;page.form.candidateRequest++;clearTimeout(page.candidateTimer);page.candidateTimer=setTimeout(()=>Owner.candidates(),240);return true;
+      }
+      return false;
+    },
+    change(el){
+      const page=Owner.page;if(!Owner.active(page))return false;
+      if(el.dataset.ownerField&&page.form){page.form.values[el.dataset.ownerField]=el.value;return true;}
+      if(el.dataset.ownerFilter){page.filters[el.dataset.ownerFilter]=el.value;if(el.dataset.ownerFilter==='kind')page.filters.status='all';Owner.list();return true;}
+      if(el.id==='owner-files'){
+        const errors=[];
+        for(const file of el.files){
+          const ext=file.name.split('.').pop().toLowerCase();
+          if(!file.size||file.size>20*1024*1024||!ownerExtensions.includes(ext)){errors.push(file.name);continue;}
+          page.files.push({id:crypto.randomUUID(),file});
+        }
+        page.fileError=errors.length?`Не удалось добавить ${errors.join(', ')}. Проверьте формат и размер файла.`:'';
+        plannerRender();return true;
+      }
+      return false;
+    },
+    async run(action){
+      const page=Owner.page;if(!Owner.active(page)||State.busy)return;
+      page.locked=true;State.busy=true;page.error='';page.info='';plannerRender();
+      try{await action(page);}
+      catch(error){Owner.error(page,error);}
+      finally{if(Owner.active(page)){page.locked=false;State.busy=false;plannerRender();}}
+    },
+    save(){return Owner.run(async page=>{
+      const form=page.form;if(!form)return;
+      const v=form.values,payload={...v,title:v.title.trim(),record_date:v.record_date,deadline:v.deadline||null,next_contact_date:v.next_contact_date||null,linked_ids:form.links.map(link=>link.id)};
+      if(!payload.title){page.error='Введите название.';return;}
+      const fingerprint=JSON.stringify(payload);
+      if(form.pending?.fingerprint!==fingerprint)form.pending={id:crypto.randomUUID(),fingerprint};
+      let result;
+      try{
+        result=await Api.rpc('mutate_owner_record',{p_team_id:page.team,p_record_id:page.recordId,p_payload:payload,p_expected_version:form.version,p_operation_id:form.pending.id});
+      }catch(error){
+        if(error.code!=='VERSION_CONFLICT'||!Owner.active(page))throw error;
+        const latest=await Api.rpc('get_owner_record',{p_team_id:page.team,p_record_id:page.recordId});
+        if(Owner.active(page))form.latest=latest;
+        return;
+      }
+      if(!Owner.active(page))return;
+      page.recordId=result.record.id;
+      page.detail={...(page.detail||{comments:[],history:[],attachments:[]}),record:result.record,links:form.links};
+      page.form=null;page.pane='detail';page.comment='';page.info='Запись сохранена.';
+      await Owner.uploadFiles(page);
+      if(Owner.active(page))await Owner.loadDetail(page);
+    });},
+    comment(){return Owner.run(async page=>{
+      const body=page.comment.trim();if(!body){page.error='Введите комментарий.';return;}
+      if(page.pendingComment?.body!==body)page.pendingComment={id:crypto.randomUUID(),body};
+      await Api.rpc('add_owner_comment',{p_team_id:page.team,p_record_id:page.recordId,p_body:body,p_operation_id:page.pendingComment.id});
+      if(!Owner.active(page))return;
+      page.comment='';page.pendingComment=null;page.info='Комментарий добавлен.';await Owner.loadDetail(page);
+    });},
+    async uploadFiles(page){
+      for(const item of [...page.files]){
+        if(!Owner.active(page))return;
+        item.error='';item.status='Загружаем…';plannerRender();
+        try{
+          const reservation=await Api.rpc('reserve_owner_attachment',{p_team_id:page.team,p_record_id:page.recordId,p_name:item.file.name,p_size:item.file.size,p_operation_id:item.id});
+          if(!Owner.active(page))return;
+          const attachment=reservation.attachment;
+          const body=item.file.slice(0,item.file.size,attachment.mime);
+          const {error}=await State.client.storage.from('owner-journal').upload(attachment.path,body,{contentType:attachment.mime,upsert:false,cacheControl:'0'});
+          if(!Owner.active(page))return;
+          if(error&&Number(error.statusCode)!==409&&!/duplicate|already exists/i.test(error.message))throw error;
+          await Api.rpc('finish_owner_attachment',{p_team_id:page.team,p_record_id:page.recordId,p_attachment_id:attachment.id});
+          if(!Owner.active(page))return;
+          page.files=page.files.filter(pending=>pending!==item);
+        }catch(error){
+          if(!Owner.active(page))return;
+          if(['ACCESS_DENIED','UNAUTHENTICATED'].includes(error.code)){Owner.error(page,error);return;}
+          item.error=normalizeError(error).message;item.status='';
+        }
+      }
+    },
+    download(id){return Owner.run(async page=>{
+      const attachment=page.detail?.attachments.find(file=>file.id===id);if(!attachment)return;
+      const {data,error}=await State.client.storage.from('owner-journal').download(attachment.path);
+      if(error)throw error;
+      if(!Owner.active(page))return;
+      const url=URL.createObjectURL(data),anchor=document.createElement('a');
+      page.downloads.add(url);anchor.href=url;anchor.download=attachment.name;document.body.append(anchor);
+      try{anchor.click();}finally{anchor.remove();setTimeout(()=>{if(page.downloads.delete(url))URL.revokeObjectURL(url);},60000);}
+    });},
+    click(button){
+      const action=button.dataset.action.slice(6),id=button.dataset.id,page=Owner.page;
+      if(action==='open')return navigate(()=>Owner.open());
+      if(!Owner.active(page)||State.busy)return;
+      if(action==='back')return navigate(()=>{Owner.resetPane(page,'list');Owner.list();});
+      if(action==='new')return navigate(()=>Owner.edit(button.dataset.kind));
+      if(action==='detail')return navigate(()=>Owner.show(id));
+      if(action==='edit')return navigate(()=>Owner.edit(page.detail.record.kind,page.detail));
+      if(action==='cancel')return navigate(()=>{if(page.recordId)return Owner.show(page.recordId);Owner.resetPane(page,'list');Owner.list();});
+      if(action==='focus'){page.filters.focus=page.filters.focus===button.dataset.focus?'all':button.dataset.focus;return Owner.list();}
+      if(action==='reload')return page.pane==='detail'?Owner.loadDetail(page):Owner.list();
+      if(action==='more')return Owner.list(true);
+      if(action==='merge'&&page.form?.latest){Owner.merge(page);return plannerRender();}
+      if(action==='current'&&page.form?.latest)return navigate(()=>Owner.show(page.recordId));
+      if(action==='link-more'||action==='link-reload')return Owner.candidates(action==='link-more');
+      if(action==='link'){
+        const candidate=page.form?.candidates.find(record=>record.id===id);if(candidate&&!page.form.links.some(link=>link.id===id))page.form.links.push(candidate);
+      }else if(action==='unlink'&&page.form)page.form.links=page.form.links.filter(link=>link.id!==id);
+      else if(action==='remove-file')page.files=page.files.filter(item=>item.id!==id);
+      else if(action==='upload')return Owner.run(async current=>{await Owner.uploadFiles(current);if(Owner.active(current))await Owner.loadDetail(current);});
+      else if(action==='download')return Owner.download(id);
+      plannerRender();
+    }
+  };
+
   function clearSensitiveDrafts() { for(const key of ['password','new_password','confirm_password','profile_password','profile_confirm']) State.drafts[key]=''; }
-  function dirty() { return Planner.hasDirty() || Team.dirty() || State.view==='profile' && (State.drafts.display_name!==null && State.drafts.display_name!==State.context?.member.display_name || !!State.drafts.profile_password || !!State.drafts.profile_confirm); }
+  function dirty() { return Owner.dirty() || Planner.hasDirty() || Team.dirty() || State.view==='profile' && (State.drafts.display_name!==null && State.drafts.display_name!==State.context?.member.display_name || !!State.drafts.profile_password || !!State.drafts.profile_confirm); }
   function navigate(action) {
     if(State.busy) return;
     if(dirty()) { State.navigation=action; const dialog=document.getElementById('discard-dialog'); dialog.showModal(); dialog.addEventListener('cancel',()=>{State.navigation=null;},{once:true}); }
@@ -751,6 +1088,7 @@
     try {
       const data=await Api.access(); if(generation!==State.generation) return;
       State.context=data;
+      if(Owner.page&&!Owner.active(Owner.page))Views.render();
       if(!preserve) {State.view='home'; State.drafts.display_name=null; State.errors={}; State.message=null; Views.render();await Sync.start();}
       else Views.network();
     } catch(error) {
@@ -865,6 +1203,7 @@
     } finally {State.busy=false; Views.render();}
   }
   root.addEventListener('input',event=>{
+    if(Owner.input(event.target))return;
     if(event.target.dataset.teamField){Team.form[event.target.dataset.teamField]=event.target.value;return;}
     if(event.target.matches('[data-comment-draft]')){Comments.draft=event.target.value;return;}
     if(event.target.matches('[data-task-field]')){P.form[event.target.dataset.taskField]=event.target.value;return;}
@@ -881,10 +1220,11 @@
   document.addEventListener('dragend',()=>{RenderInteraction.dragging=false;RenderInteraction.pointers.clear();RenderInteraction.flushSoon();},true);
   document.addEventListener('drop',()=>{RenderInteraction.dragging=false;RenderInteraction.pointers.clear();RenderInteraction.flushSoon();},true);
   window.addEventListener('blur',()=>{RenderInteraction.dragging=false;RenderInteraction.pointers.clear();RenderInteraction.flushSoon();});
-  root.addEventListener('submit',event=>{const form=event.target.closest('[data-form]'); if(form) {captureNativeDrafts();event.preventDefault();const name=form.dataset.form;if(name==='work-comment')return Comments.save();if(name==='work-invite')return Team.invite();if(name==='work-disable')return Team.disable();if(name==='work-series')return Series.save();name.startsWith('planner-')?Planner.submit(name):submitForm(name);}});
+  root.addEventListener('submit',event=>{const form=event.target.closest('[data-form]'); if(form) {captureNativeDrafts();event.preventDefault();const name=form.dataset.form;if(name==='owner-record')return Owner.save();if(name==='owner-comment')return Owner.comment();if(name==='work-comment')return Comments.save();if(name==='work-invite')return Team.invite();if(name==='work-disable')return Team.disable();if(name==='work-series')return Series.save();name.startsWith('planner-')?Planner.submit(name):submitForm(name);}});
   root.addEventListener('click',event=>{
     const button=event.target.closest('[data-action]'); if(!button || button.disabled) return;
     const action=button.dataset.action;
+    if(action.startsWith('owner-'))return Owner.click(button);
     if(action==='daily-dismiss')return Daily.dismiss();
     if(action==='daily-refresh')return Daily.load(true);
     if(action.startsWith('report-'))return Reports.click(button);
@@ -903,6 +1243,7 @@
     else if(action==='retry-profile' && State.profileConflict) {Object.assign(State.context.member,State.profileConflict); State.profileVersion=State.profileConflict.version; State.profileConflict=null; State.pendingProfile=null; submitForm('profile');}
   });
   root.addEventListener('change',event=>{
+    if(Owner.change(event.target))return;
     const el=event.target;if(el.id==='planner-selected-date'){Planner.date(el.value,el.id);return;}if(el.hasAttribute('data-report-date')){if(el.value){R.date=R.type==='month'?el.value+'-01':el.value;Reports.load();}return;}if(el.dataset.reportFilter){P.filters[el.dataset.reportFilter]=el.dataset.reportFilter==='employee_id'?el.value||null:el.value;Planner.save();R.filtersChanged=true;Reports.load();return;}if(el.dataset.filter){P.filters[el.dataset.filter]=el.dataset.filter==='employee_id'?el.value||null:el.value;Planner.save();Planner.load();}
     if(el.dataset.filterMulti){const key=el.dataset.filterMulti;P.filters[key]=el.checked?[...new Set([...P.filters[key],el.value])]:P.filters[key].filter(v=>v!==el.value);Planner.save();Planner.load();}
     if(el.dataset.taskField&&el.getAttribute('type')==='date'){if(P.form)P.form[el.dataset.taskField]=el.value;if(!refreshTaskDateHints())plannerRender();}
